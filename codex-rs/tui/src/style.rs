@@ -44,7 +44,7 @@ fn status_style_for(
 const TABLE_SEPARATOR_FG_ALPHA: f32 = 0.20;
 
 pub fn user_message_style() -> Style {
-    user_message_style_for(default_bg())
+    user_message_style_for(default_fg(), default_bg())
 }
 
 pub fn proposed_plan_style() -> Style {
@@ -61,11 +61,14 @@ pub(crate) fn accent_style() -> Style {
     accent_style_for(default_bg())
 }
 
-/// Returns the style for a user-authored message using the provided terminal background.
-pub fn user_message_style_for(terminal_bg: Option<(u8, u8, u8)>) -> Style {
-    match terminal_bg {
-        Some(bg) => Style::default().bg(user_message_bg(bg)),
-        None => Style::default(),
+/// Returns the style for a user-authored message using the provided terminal color pair.
+pub fn user_message_style_for(
+    terminal_fg: Option<(u8, u8, u8)>,
+    terminal_bg: Option<(u8, u8, u8)>,
+) -> Style {
+    match (terminal_fg, terminal_bg) {
+        (Some(fg), Some(bg)) => Style::default().fg(best_color(fg)).bg(user_message_bg(bg)),
+        _ => Style::default(),
     }
 }
 
@@ -124,7 +127,29 @@ pub fn proposed_plan_bg(terminal_bg: (u8, u8, u8)) -> Color {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
     use ratatui::style::Modifier;
+    use ratatui::widgets::Block;
+    use ratatui::widgets::Widget;
+
+    #[test]
+    fn user_message_style_keeps_terminal_color_pair_through_default_text_style() {
+        let terminal_fg = (238, 238, 238);
+        let terminal_bg = (17, 17, 17);
+        let style = user_message_style_for(Some(terminal_fg), Some(terminal_bg));
+        let area = Rect::new(0, 0, 8, 1);
+        let mut buffer = Buffer::empty(area);
+
+        Block::default().style(style).render(area, &mut buffer);
+        // TextArea renders ordinary input by patching default style over this block style.
+        buffer.set_style(area, Style::default());
+        buffer.set_string(area.x, area.y, "draft", Style::default());
+
+        let rendered_style = buffer[(area.x, area.y)].style();
+        assert_eq!(rendered_style.fg, style.fg);
+        assert_eq!(rendered_style.bg, style.bg);
+    }
 
     #[test]
     fn status_colors_preserve_light_terminal_themes() {

@@ -234,6 +234,7 @@ mod session_lifecycle;
 mod side;
 mod startup;
 mod startup_prompts;
+mod terminal_palette_refresh;
 mod thread_event_buffer;
 mod thread_events;
 mod thread_goal_actions;
@@ -755,6 +756,9 @@ impl App {
         app_server: &mut AppServerSession,
         event: TuiEvent,
     ) -> Result<AppRunControl> {
+        if tui.take_terminal_palette_refresh_request() {
+            self.refresh_terminal_palette(tui);
+        }
         let screen_size = tui.screen_size_for_event(&event)?;
         if !matches!(
             &event,

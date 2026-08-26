@@ -47,7 +47,17 @@ pub(super) fn startup_replay_input(input: &[u8]) -> Vec<u8> {
 
         if input[cursor..].starts_with(b"\x1b]") {
             if let Some((end, terminator_len)) = super::osc_payload_end(&input[cursor + 2..]) {
-                cursor += 2 + end + terminator_len;
+                let response_end = cursor + 2 + end + terminator_len;
+                let response = &input[cursor..response_end];
+                if [10, 11]
+                    .into_iter()
+                    .any(|slot| super::parse_osc_color(response, slot).is_some())
+                {
+                    cursor = response_end;
+                } else {
+                    replay.extend_from_slice(response);
+                    cursor = response_end;
+                }
                 continue;
             }
             let end = input.len().min(cursor + MAX_REPLAYED_OSC_BYTES);

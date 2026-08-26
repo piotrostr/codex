@@ -59,6 +59,13 @@ pub(crate) fn default_colors(timeout: Duration) -> io::Result<Option<DefaultColo
     Ok(colors)
 }
 
+/// Query live terminal colors through the same input-preserving path used at startup.
+pub(crate) fn default_colors_replaying_input(
+    timeout: Duration,
+) -> io::Result<Option<DefaultColors>> {
+    default_colors(timeout)
+}
+
 fn query_osc_default_colors(
     input: HANDLE,
     output: HANDLE,

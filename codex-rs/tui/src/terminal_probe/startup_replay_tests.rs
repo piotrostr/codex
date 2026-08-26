@@ -3,7 +3,7 @@ use super::startup_replay_input;
 use pretty_assertions::assert_eq;
 
 #[test]
-fn startup_replay_bounds_oversized_osc_without_exposing_its_payload() {
+fn startup_replay_bounds_incomplete_oversized_osc() {
     let mut input = b"typed\x1b]10;".to_vec();
     input.extend(std::iter::repeat_n(b'x', MAX_REPLAYED_OSC_BYTES));
     input.extend_from_slice(b"1\r");
@@ -15,11 +15,19 @@ fn startup_replay_bounds_oversized_osc_without_exposing_its_payload() {
 
     input.push(b'\x07');
     input.extend_from_slice(b"suffix");
-    assert_eq!(startup_replay_input(&input), b"typedsuffix");
+    assert_eq!(startup_replay_input(&input), input);
     assert_eq!(
         startup_replay_input(b"typed\x1b]10;partial\x1b"),
         b"typed\x1b]10;partial\x1b"
     );
+}
+
+#[test]
+fn startup_replay_preserves_unrelated_completed_osc_outside_paste() {
+    let input = b"prefix\x1b]52;c;clipboard\x07middle\
+        \x1b]10;not-a-color\x1b\\suffix";
+
+    assert_eq!(startup_replay_input(input), input);
 }
 
 #[test]
