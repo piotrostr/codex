@@ -51,6 +51,7 @@ pub trait EventSource: Send + 'static {
 pub struct EventBroker<S: EventSource = CrosstermEventSource> {
     state: Mutex<EventBrokerState<S>>,
     resume_events_tx: watch::Sender<()>,
+    terminal_palette_refresh_requested: AtomicBool,
 }
 
 /// Tracks state of underlying [`EventSource`].
@@ -83,6 +84,7 @@ impl<S: EventSource + Default> EventBroker<S> {
         Self {
             state: Mutex::new(EventBrokerState::Start),
             resume_events_tx,
+            terminal_palette_refresh_requested: AtomicBool::new(false),
         }
     }
 
@@ -111,6 +113,11 @@ impl<S: EventSource + Default> EventBroker<S> {
     /// underlying crossterm stream to be recreated.
     pub fn resume_events_rx(&self) -> watch::Receiver<()> {
         self.resume_events_tx.subscribe()
+    }
+
+    pub(super) fn take_terminal_palette_refresh_request(&self) -> bool {
+        self.terminal_palette_refresh_requested
+            .swap(false, Ordering::Relaxed)
     }
 }
 
@@ -280,6 +287,14 @@ impl<S: EventSource + Default + Unpin> TuiEventStream<S> {
             Event::FocusLost => {
                 self.terminal_focused.store(false, Ordering::Relaxed);
                 Some(TuiEvent::FocusLost)
+            }
+            Event::ColorScheme(_) => {
+                // Return to the app before probing so it can pause this broker and preserve input
+                // that arrives while OSC 10/11 replies are in flight.
+                self.broker
+                    .terminal_palette_refresh_requested
+                    .store(true, Ordering::Relaxed);
+                Some(TuiEvent::Draw)
             }
             _ => None,
         }
@@ -497,6 +512,18 @@ mod tests {
             Some(TuiEvent::Key(key)) => assert_eq!(key, expected_key),
             other => panic!("expected queued key event, got {other:?}"),
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn color_scheme_event_requests_palette_refresh_after_poll() {
+        let (broker, handle, _draw_tx, draw_rx, terminal_focused) = setup();
+        let mut stream = make_stream(broker.clone(), draw_rx, terminal_focused);
+
+        handle.send(Ok(Event::ColorScheme(crossterm::event::ColorScheme::Dark)));
+
+        assert!(matches!(stream.next().await, Some(TuiEvent::Draw)));
+        assert!(broker.take_terminal_palette_refresh_request());
+        assert!(!broker.take_terminal_palette_refresh_request());
     }
 
     #[tokio::test(flavor = "current_thread")]

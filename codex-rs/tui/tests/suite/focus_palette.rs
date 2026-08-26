@@ -20,6 +20,7 @@ use tempfile::TempDir;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 30);
 const FOCUS_INPUT_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
 const FOCUS_PROBE_INPUT: &str = "focus-palette-24527";
+const REFRESH_PROBE_INPUT: &str = "refresh-palette-24527";
 
 #[test]
 fn focus_gained_with_unanswered_palette_queries_preserves_immediate_input() -> Result<()> {
@@ -41,6 +42,28 @@ fn focus_gained_with_unanswered_palette_queries_preserves_immediate_input() -> R
     terminal.read_output(Duration::from_millis(/*millis*/ 20))?;
     terminal.write_input(delayed_input.as_bytes())?;
     terminal.wait_for_focus_input(&delayed_input, delayed_focus_started, startup_output_len)?;
+
+    Ok(())
+}
+
+#[test]
+fn color_scheme_event_requeries_palette_and_preserves_typeahead() -> Result<()> {
+    let repo_root = codex_utils_cargo_bin::repo_root()?;
+    let codex_home = tempfile::tempdir()?;
+    write_test_config(codex_home.path(), &repo_root)?;
+
+    let mut terminal = PtyCodex::start(&repo_root, codex_home)?;
+    terminal.wait_for_startup()?;
+    terminal.wait_for_screen_text("gpt-5.6-terra default ·", STARTUP_TIMEOUT)?;
+    ensure!(
+        contains_bytes(&terminal.output, b"\x1b[?2031h"),
+        "Codex did not enable DEC mode 2031",
+    );
+
+    let refresh_output_start = terminal.output.len();
+    terminal.write_input(b"\x1b[?997;2n")?;
+    terminal.answer_refresh_query_with_typeahead(refresh_output_start)?;
+    terminal.wait_for_screen_text(REFRESH_PROBE_INPUT, FOCUS_INPUT_TIMEOUT)?;
 
     Ok(())
 }
@@ -170,6 +193,58 @@ impl PtyCodex {
             FOCUS_INPUT_TIMEOUT,
             self.screen_contents(),
         );
+    }
+
+    fn answer_refresh_query_with_typeahead(&mut self, output_start: usize) -> Result<()> {
+        let deadline = Instant::now() + FOCUS_INPUT_TIMEOUT;
+        while Instant::now() < deadline {
+            self.read_output(Duration::from_millis(/*millis*/ 5))?;
+            let refresh_output = &self.output[output_start..];
+            if contains_bytes(refresh_output, b"\x1b]10;?")
+                && contains_bytes(refresh_output, b"\x1b]11;?")
+            {
+                let input = format!(
+                    "{REFRESH_PROBE_INPUT}\x1b]10;rgb:0000/0000/0000\x1b\\\
+                     \x1b]11;rgb:ffff/ffff/ffff\x1b\\"
+                );
+                self.write_input(input.as_bytes())?;
+                return Ok(());
+            }
+
+            if let Some(status) = self.child.try_wait()? {
+                bail!(
+                    "Codex exited before the refresh query ({status}); screen:\n{}",
+                    self.screen_contents(),
+                );
+            }
+        }
+
+        bail!(
+            "color-scheme event did not trigger an OSC 10/11 query within {:?}; screen:\n{}",
+            FOCUS_INPUT_TIMEOUT,
+            self.screen_contents(),
+        )
+    }
+
+    fn wait_for_screen_text(&mut self, text: &str, timeout: Duration) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            self.read_output(Duration::from_millis(/*millis*/ 20))?;
+            if self.screen_contains(text) {
+                return Ok(());
+            }
+            if let Some(status) = self.child.try_wait()? {
+                bail!(
+                    "Codex exited while waiting for {text:?} ({status}); screen:\n{}",
+                    self.screen_contents(),
+                );
+            }
+        }
+
+        bail!(
+            "screen did not contain {text:?} within {timeout:?}; screen:\n{}",
+            self.screen_contents(),
+        )
     }
 
     fn answer_startup_queries(&mut self) -> Result<()> {

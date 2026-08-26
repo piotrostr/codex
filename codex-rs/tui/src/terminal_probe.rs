@@ -1,4 +1,4 @@
-//! Short, best-effort terminal response probes for TUI startup and resume.
+//! Short, best-effort terminal response probes for TUI startup, resume, and palette refresh.
 //!
 //! Crossterm's public helpers wait up to two seconds for terminal responses. That is too long for
 //! TUI startup and resume, where unsupported terminals should simply fall back to conservative
@@ -7,9 +7,9 @@
 //! prefers duplicated stdio handles, falls back to the controlling terminal path when stdio is
 //! unavailable, and reports `None` when a response is unavailable.
 //!
-//! Probes run only while the crossterm event stream is absent or paused. Startup replays consumed
-//! terminal bytes through crossterm's parser so interleaved user input remains available after the
-//! probe completes.
+//! Probes run only while the crossterm event stream is absent or paused. Startup and runtime
+//! palette refresh replay consumed terminal bytes through crossterm's parser so interleaved user
+//! input remains available after the probe completes.
 
 use std::time::Duration;
 
@@ -254,6 +254,23 @@ mod imp {
         Ok(Some(colors))
     }
 
+    /// Queries OSC 10 and OSC 11 while preserving input typed during the probe.
+    ///
+    /// The caller must pause the crossterm event stream before entering this function. Terminal
+    /// replies are removed from the captured bytes and all other input is replayed through
+    /// crossterm before the event stream resumes.
+    pub(crate) fn default_colors_replaying_input(
+        timeout: Duration,
+    ) -> io::Result<Option<DefaultColors>> {
+        let mut tty = Tty::open()?;
+        tty.write_all(b"\x1B]10;?\x1B\\\x1B]11;?\x1B\\")?;
+
+        let mut buffer = Vec::new();
+        let colors = read_until_buffered(&mut tty, timeout, parse_default_colors, &mut buffer);
+        crossterm::event::buffer_input(&startup_replay_input(&buffer))?;
+        colors
+    }
+
     /// Queries the terminal cursor position while normal input polling is paused.
     ///
     /// Resume can emit a focus report immediately before the cursor-position response. Reusing
@@ -297,13 +314,22 @@ mod imp {
     fn read_until<T>(
         tty: &mut Tty,
         timeout: Duration,
+        parse: impl FnMut(&[u8]) -> Option<T>,
+    ) -> io::Result<Option<T>> {
+        let mut buffer = Vec::new();
+        read_until_buffered(tty, timeout, parse, &mut buffer)
+    }
+
+    fn read_until_buffered<T>(
+        tty: &mut Tty,
+        timeout: Duration,
         mut parse: impl FnMut(&[u8]) -> Option<T>,
+        buffer: &mut Vec<u8>,
     ) -> io::Result<Option<T>> {
         let deadline = Instant::now() + timeout;
-        let mut buffer = Vec::new();
         loop {
-            tty.read_available(&mut buffer, deadline, MAX_TERMINAL_PROBE_BYTES)?;
-            if let Some(value) = parse(&buffer) {
+            tty.read_available(buffer, deadline, MAX_TERMINAL_PROBE_BYTES)?;
+            if let Some(value) = parse(buffer) {
                 return Ok(Some(value));
             }
             let now = Instant::now();
@@ -561,6 +587,34 @@ mod imp {
             };
             assert_eq!(count, queued.len() as isize);
             assert_eq!(&queued, b"still queued");
+        }
+
+        #[test]
+        fn default_color_probe_preserves_interleaved_typeahead_for_replay() {
+            let input = b"typed-before\x1B]10;rgb:eeee/eeee/eeee\x1B\\typed-middle\
+                \x1B]11;rgb:1111/1111/1111\x07typed-after";
+            let mut tty = tty_with_buffered_input(input);
+            let mut buffer = Vec::new();
+
+            let colors = read_until_buffered(
+                &mut tty,
+                Duration::from_secs(/*secs*/ 1),
+                parse_default_colors,
+                &mut buffer,
+            )
+            .expect("read terminal colors");
+
+            assert_eq!(
+                colors,
+                Some(DefaultColors {
+                    fg: (238, 238, 238),
+                    bg: (17, 17, 17),
+                })
+            );
+            assert_eq!(
+                startup_replay_input(&buffer),
+                b"typed-beforetyped-middletyped-after"
+            );
         }
 
         #[test]
